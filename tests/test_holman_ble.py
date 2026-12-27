@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -89,6 +90,25 @@ class TestHolmanBLE:
         await ble.disconnect()
 
         assert ble.is_connected is False
+        assert ble._client is None
+
+    @pytest.mark.asyncio
+    @patch("custom_components.holman_water_ble.holman_ble.CONNECTION_TIMEOUT", 0.05)
+    @patch("custom_components.holman_water_ble.holman_ble.establish_connection")
+    async def test_disconnect_that_hangs(
+        self, mock_establish, mock_device, mock_client
+    ):
+        """A disconnect that never returns is given up."""
+
+        async def _hang():
+            await asyncio.Event().wait()
+
+        mock_client.disconnect = _hang
+        mock_establish.return_value = mock_client
+        ble = HolmanBLE(mock_device)
+        await ble.connect()
+        async with asyncio.timeout(5):
+            await ble.disconnect()
         assert ble._client is None
 
     @pytest.mark.asyncio

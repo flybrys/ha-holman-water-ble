@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.holman_water_ble import coordinator as coordinator_module
 from custom_components.holman_water_ble.const import (
     CHAR_UUID_COMMAND,
+    CHAR_UUID_DEVICE_INFO,
     CHAR_UUID_MAC,
     CHAR_UUID_PASSCODE,
     CHAR_UUID_WATERING,
@@ -266,6 +267,22 @@ class TestCommands:
         assert tap.connections == tap.disconnections
         assert not tap.is_connected
 
+    async def test_never_bonds(self, coordinator, tap):
+        """Bonding can make a tap refuse connections until power-cycled."""
+        await coordinator.async_refresh()
+        await coordinator.async_start_watering(1)
+        await coordinator.async_stop_watering(1)
+        await coordinator.async_pair()
+        assert tap.bonds == 0
+
+    async def test_dropped_while_connecting(self, coordinator, tap):
+        """A connection that is gone at once is a failed one, and is released."""
+        tap.drops_on_connect = True
+        with pytest.raises(HolmanConnectionError, match="Could not connect"):
+            await coordinator.async_start_watering(1)
+        assert tap.writes == []
+        assert tap.connections == tap.disconnections
+
     async def test_two_zones_stop_independently(self, hass, bt, tap):
         """Stopping one of two zones leaves the other on."""
         passcodes = await async_get_passcodes(hass)
@@ -281,6 +298,58 @@ class TestCommands:
 
 async def _ignore_stop(self, uuid, data, response=False):
     """Keep reporting watering, as a tap with another zone on does."""
+
+
+@pytest.mark.asyncio
+class TestTimeLimit:
+    """A Bluetooth call that never returns must not block the tap for good."""
+
+    @pytest.fixture(autouse=True)
+    def _short(self):
+        """Do not wait the real time."""
+        with patch.object(coordinator_module, "OPERATION_TIMEOUT_SECONDS", 0.05):
+            yield
+
+    async def _until_done(self, operation):
+        """Fail instead of hanging if there is no limit."""
+        async with asyncio.timeout(5):
+            await operation
+
+    @pytest.mark.parametrize("uuid", [CHAR_UUID_PASSCODE, CHAR_UUID_DEVICE_INFO])
+    async def test_stuck_read(self, coordinator, tap, timers, uuid):
+        """It is given up, the connection closed and a retry planned."""
+        tap.hangs_on = {uuid}
+        with pytest.raises(HolmanConnectionError, match="did not finish"):
+            await self._until_done(coordinator.async_refresh())
+        assert tap.connections == tap.disconnections == 1
+        assert not coordinator.available
+        assert timers.delay == 60
+
+        tap.hangs_on = set()
+        await timers.fire()
+        assert coordinator.available
+
+    async def test_stuck_start_is_settled_by_the_retry(
+        self, coordinator, tap, timers
+    ):
+        """A start that got stuck may have worked: the status decides."""
+        tap.hangs_on = {CHAR_UUID_WATERING}
+        with pytest.raises(HolmanConnectionError, match="did not finish"):
+            await self._until_done(coordinator.async_start_watering(1))
+        tap.hangs_on = set()
+        tap.watering = True
+        await timers.fire()
+        assert coordinator.available
+        assert coordinator.is_watering(1)
+
+    async def test_stuck_stop_stays_on(self, coordinator, tap, timers):
+        """A stop that got stuck does not claim the valve is off."""
+        await coordinator.async_start_watering(1)
+        tap.hangs_on = {CHAR_UUID_WATERING}
+        with pytest.raises(HolmanConnectionError, match="did not finish"):
+            await self._until_done(coordinator.async_stop_watering(1))
+        assert coordinator.is_watering(1)
+        assert timers.delay == 60
 
 
 @pytest.mark.asyncio

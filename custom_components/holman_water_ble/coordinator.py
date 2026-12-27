@@ -24,6 +24,7 @@ from .const import (
     CLOCK_DRIFT_LIMIT_SECONDS,
     DEFAULT_POLL_INTERVAL_HOURS,
     DEFAULT_WATERING_DURATION_MINUTES,
+    OPERATION_TIMEOUT_SECONDS,
     PATH_RETRY_MIN_SECONDS,
     PATH_RETRY_RSSI_GAIN,
     RETRY_DELAYS_SECONDS,
@@ -468,12 +469,20 @@ class HolmanWaterCoordinator:
             try:
                 client = await self._connect()
                 try:
-                    if authenticate and not await client.authenticate(passcode):
-                        raise HolmanConnectionError(
-                            f"{self._mac_address} connected but did not accept "
-                            "the passcode"
-                        )
-                    result = await operation(client)
+                    async with asyncio.timeout(OPERATION_TIMEOUT_SECONDS):
+                        if authenticate and not await client.authenticate(passcode):
+                            raise HolmanConnectionError(
+                                f"{self._mac_address} connected but did not accept "
+                                "the passcode"
+                            )
+                        result = await operation(client)
+                except TimeoutError as exc:
+                    # A command may have been acted on. The retry that follows
+                    # reads the status, which settles it.
+                    raise HolmanConnectionError(
+                        f"{self._mac_address} connected but did not finish within "
+                        f"{OPERATION_TIMEOUT_SECONDS:.0f} seconds"
+                    ) from exc
                 finally:
                     await client.disconnect()
             except HolmanConnectionError as exc:

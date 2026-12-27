@@ -25,6 +25,9 @@ PROFILE_UUID_SUFFIX = "-0000-1000-8000-00805F9B34FB"
 # Connection defaults
 CONNECTION_TIMEOUT = 20.0  # seconds
 PASSCODE_RESPONSE_TIMEOUT = 15.0  # seconds
+# Longest one operation may take once connected. Without a limit, a read or
+# write that never returns would block every later command and retry.
+OPERATION_TIMEOUT_SECONDS = 90.0
 DEFAULT_WATERING_DURATION_MINUTES = 10
 MIN_WATERING_DURATION_MINUTES = 1
 MAX_WATERING_DURATION_MINUTES = 240

@@ -80,8 +80,10 @@ class HolmanBLE:
     async def connect(self, timeout: float = CONNECTION_TIMEOUT) -> bool:
         """Connect to the device and discover services.
 
-        Attempts BLE-level pairing after connecting, as the device
-        requires this before accepting GATT write commands.
+        Does not bond at the Bluetooth level: the device controls access with
+        its own passcode, and the official app never bonds. Bonding through
+        ESPHome proxies is reported to make devices drop the connection, and
+        then refuse new ones until they are power-cycled.
 
         Args:
             timeout: Connection timeout in seconds.
@@ -102,13 +104,8 @@ class HolmanBLE:
             )
             await self._discover_characteristics()
 
-            # Attempt BLE-level pairing. The device may request a passkey;
-            # bleak handles the pairing dialog automatically on macOS CoreBluetooth.
-            try:
-                await self._client.pair()
-                _LOGGER.debug("BLE pairing successful")
-            except Exception as exc:
-                _LOGGER.debug("BLE pairing failed/not needed: %s", exc)
+            if not self.is_connected:
+                raise ConnectionError("Disconnected while connecting")
 
             _LOGGER.debug("Connected to %s", self._device.address)
             return True
@@ -130,14 +127,16 @@ class HolmanBLE:
         """Disconnect from the device.
 
         Closes the BLE connection without unpairing (pairing
-        persists across connections).
+        persists across connections). Also releases a connection that has
+        already dropped, and does not wait forever for one that hangs.
         """
         client = self._client
-        if client is None or not client.is_connected:
+        if client is None:
             return
 
         try:
-            await client.disconnect()
+            async with asyncio.timeout(CONNECTION_TIMEOUT):
+                await client.disconnect()
         except Exception as exc:
             _LOGGER.debug("Error during disconnect: %s", exc)
         finally:

@@ -6,6 +6,7 @@ builders. Like the real tap, it acknowledges a start it then ignores.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -76,6 +77,15 @@ class FakeTap:
         ]
         self.reads: list[str] = []
         self.is_connected = False
+        # Characteristics on which a read or write never returns.
+        self.hangs_on: set[str] = set()
+        self.drops_on_connect = False
+        self.bonds = 0
+
+    async def _maybe_hang(self, uuid: str) -> None:
+        """Never return, as a stuck GATT call does."""
+        if uuid in self.hangs_on:
+            await asyncio.Event().wait()
 
     @property
     def button_minutes(self) -> int:
@@ -88,7 +98,7 @@ class FakeTap:
         self.connections += 1
         if not self.reachable:
             raise TimeoutError("no answer")
-        self.is_connected = True
+        self.is_connected = not self.drops_on_connect
         return self
 
     async def disconnect(self) -> None:
@@ -98,11 +108,13 @@ class FakeTap:
 
     async def pair(self) -> None:
         """Bond."""
+        self.bonds += 1
 
     async def read_gatt_char(self, char: str | SimpleNamespace) -> bytes:
         """Answer a read, by uuid or by characteristic."""
         uuid = char if isinstance(char, str) else char.uuid.upper()
         self.reads.append(uuid)
+        await self._maybe_hang(uuid)
         if not self.responds:
             raise TimeoutError("no answer")
         if uuid == CHAR_UUID_WATERING:
@@ -146,6 +158,7 @@ class FakeTap:
         elif uuid == CHAR_UUID_WATERING:
             start = bool(data[0] & 1)
             self.writes.append("start" if start else "stop")
+            await self._maybe_hang(uuid)
             if not self.obeys:
                 return
             if not start:
